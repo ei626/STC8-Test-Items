@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>麦轮小车遥控</title>
+<style>
+  body { font-family: -apple-system, sans-serif; background:#111; color:#eee;
+         text-align:center; padding:16px; margin:0; user-select:none; -webkit-user-select:none; }
+  #status { margin:10px 0; font-size:14px; color:#aaa; min-height:20px; }
+  #connect { background:#2563eb; color:#fff; border:none; padding:12px 24px;
+             border-radius:8px; font-size:16px; margin-bottom:14px; }
+  #connect:disabled { background:#444; color:#888; }
+
+  .speed-row { display:flex; gap:10px; max-width:360px; margin:0 auto 14px; }
+  .speed-row button { flex:1; padding:14px 0; font-size:16px; border:none;
+                      border-radius:10px; background:#2a2a2a; color:#eee; touch-action:none; }
+  .speed-row button.active { background:#16a34a; color:#fff; font-weight:bold; }
+
+  .pad { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; max-width:360px; margin:0 auto 14px; }
+  .pad button { padding:18px 0; font-size:18px; border:none; border-radius:10px;
+                background:#2a2a2a; color:#eee; touch-action:none; }
+  .pad button:active { background:#2563eb; }
+
+  .row { display:flex; gap:10px; max-width:360px; margin:0 auto 10px; }
+  .row button { flex:1; padding:16px 0; font-size:16px; border:none; border-radius:10px;
+                background:#333; color:#eee; touch-action:none; }
+
+  #brake { width:100%; max-width:360px; padding:16px 0; font-size:16px;
+           border:none; border-radius:10px; color:#fff; background:#b91c1c; font-weight:bold; touch-action:none; }
+</style>
+</head>
+<body>
+<h2>麦轮小车遥控</h2>
+<div id="status">未连接</div>
+<button id="connect">连接蓝牙</button>
+
+<!-- 速度档位 -->
+<div class="speed-row">
+  <button id="fastBtn" class="active">Fast</button>
+  <button id="slowBtn">Slow</button>
+</div>
+
+<div class="pad">
+  <div></div>
+  <button data-cmd="w">▲ 前进</button>
+  <div></div>
+  <button data-cmd="a">◀ 左移</button>
+  <button data-cmd="x">■ 刹车</button>
+  <button data-cmd="d">右移 ▶</button>
+  <div></div>
+  <button data-cmd="s">▼ 后退</button>
+  <div></div>
+</div>
+
+<div class="row">
+  <button data-cmd="q">↺ 左转</button>
+  <button data-cmd="e">右转 ↻</button>
+</div>
+
+<button id="brake">刹车 / 停止</button>
+
+<script>
+const SERVICE = 0xfff0;
+const CHAR_WRITE = 0xfff1;
+const CHAR_ALT   = 0xfff3;
+
+let device = null;
+let characteristic = null;
+let connected = false;
+
+const $status = document.getElementById('status');
+const $connect = document.getElementById('connect');
+
+function log(msg) {
+  $status.textContent = msg;
+  console.log(msg);
+}
+
+function formatError(err) {
+  if (!err) return '未知错误';
+  return err.name ? `${err.name}: ${err.message || ''}` : (err.message || String(err));
+}
+
+$connect.addEventListener('pointerup', async () => {
+  if (!navigator.bluetooth) {
+    log('当前浏览器不支持 Web Bluetooth，请用 Bluefy 打开 HTTPS 页面');
+    return;
+  }
+
+  try {
+    log('正在搜索附近蓝牙设备...');
+
+    // 使用 acceptAllDevices，避免 Bluefy 下 namePrefix 过滤不到设备
+    device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [SERVICE]
+    });
+
+    log('已选择设备，正在连接 GATT...');
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE);
+
+    // 优先写 FFF1，失败则回退 FFF3
+    try {
+      characteristic = await service.getCharacteristic(CHAR_WRITE);
+    } catch (e1) {
+      characteristic = await service.getCharacteristic(CHAR_ALT);
+    }
+
+    connected = true;
+    $connect.disabled = true;
+    $connect.textContent = '已连接';
+    log('已连接：' + (device.name || '未命名设备'));
+
+    device.addEventListener('gattserverdisconnected', () => {
+      connected = false;
+      characteristic = null;
+      $connect.disabled = false;
+      $connect.textContent = '重新连接';
+      log('连接已断开');
+    });
+
+  } catch (err) {
+    log('连接失败：' + formatError(err));
+    console.error('Bluetooth connect error:', err);
+  }
+});
+
+async function sendCmd(cmd) {
+  if (!connected || !characteristic) {
+    log('未连接，无法发送');
+    return;
+  }
+
+  try {
+    const data = new TextEncoder().encode(cmd);
+
+    if (characteristic.properties.writeWithoutResponse &&
+        typeof characteristic.writeValueWithoutResponse === 'function') {
+      await characteristic.writeValueWithoutResponse(data);
+    } else {
+      await characteristic.writeValueWithResponse(data);
+    }
+  } catch (e) {
+    log('发送失败：' + formatError(e));
+    console.error('Write error:', e);
+  }
+}
+
+// 速度档位
+const fastBtn = document.getElementById('fastBtn');
+const slowBtn = document.getElementById('slowBtn');
+
+fastBtn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  sendCmd('f');
+  fastBtn.classList.add('active');
+  slowBtn.classList.remove('active');
+});
+
+slowBtn.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  sendCmd('g');
+  slowBtn.classList.add('active');
+  fastBtn.classList.remove('active');
+});
+
+// 方向按钮：按下发方向，松手自动发刹车 x
+document.querySelectorAll('.pad button, .row button').forEach(btn => {
+  const cmd = btn.dataset.cmd;
+  if (!cmd) return;
+
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    sendCmd(cmd);
+  });
+
+  btn.addEventListener('pointerup', (e) => {
+    e.preventDefault();
+    if (cmd !== 'x') sendCmd('x');
+  });
+
+  btn.addEventListener('pointercancel', (e) => {
+    e.preventDefault();
+    if (cmd !== 'x') sendCmd('x');
+  });
+
+  btn.addEventListener('pointerleave', (e) => {
+    if (e.buttons === 0) return;
+    if (cmd !== 'x') sendCmd('x');
+  });
+});
+
+document.getElementById('brake').addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  sendCmd('x');
+});
+</script>
+</body>
+</html>
