@@ -7,7 +7,7 @@
 <style>
   body { font-family: -apple-system, sans-serif; background:#111; color:#eee;
          text-align:center; padding:16px; margin:0; user-select:none; -webkit-user-select:none; }
-  #status { margin:10px 0; font-size:14px; color:#aaa; min-height:20px; }
+  #status { margin:10px 0; font-size:14px; color:#aaa; min-height:40px; line-height:1.4; }
   #connect { background:#2563eb; color:#fff; border:none; padding:12px 24px;
              border-radius:8px; font-size:16px; margin-bottom:14px; }
   #connect:disabled { background:#444; color:#888; }
@@ -35,7 +35,6 @@
 <div id="status">未连接</div>
 <button id="connect">连接蓝牙</button>
 
-<!-- 速度档位 -->
 <div class="speed-row">
   <button id="fastBtn" class="active">Fast</button>
   <button id="slowBtn">Slow</button>
@@ -61,9 +60,15 @@
 <button id="brake">刹车 / 停止</button>
 
 <script>
-const SERVICE = 0xfff0;
-const CHAR_WRITE = 0xfff1;
-const CHAR_ALT   = 0xfff3;
+// 完整 128 位 UUID（Bluefy / iOS 更稳）
+const SERVICE_LONG    = '0000fff0-0000-1000-8000-00805f9b34fb';
+const CHAR_WRITE_LONG = '0000fff1-0000-1000-8000-00805f9b34fb';
+const CHAR_ALT_LONG   = '0000fff3-0000-1000-8000-00805f9b34fb';
+
+// 短 UUID 回退
+const SERVICE_SHORT    = 0xfff0;
+const CHAR_WRITE_SHORT = 0xfff1;
+const CHAR_ALT_SHORT   = 0xfff3;
 
 let device = null;
 let characteristic = null;
@@ -79,7 +84,47 @@ function log(msg) {
 
 function formatError(err) {
   if (!err) return '未知错误';
+
+  // Bluefy 的错误码 2 常见含义：未选择设备 / 服务 UUID 不可用 / 权限问题
+  if (err.code === 2 || err.name === 'NotFoundError') {
+    return '错误 2：未找到设备或服务。请确认已在小车弹窗中选择 KT6368A，且小车已重新上电。';
+  }
+  if (err.name === 'SecurityError') {
+    return 'SecurityError：需要 HTTPS 页面并授权蓝牙权限。';
+  }
+  if (err.name === 'NotAllowedError') {
+    return 'NotAllowedError：蓝牙权限被拒绝或用户取消选择。';
+  }
+  if (err.name === 'NetworkError') {
+    return 'NetworkError：GATT 连接失败，请靠近小车并重新上电。';
+  }
+
   return err.name ? `${err.name}: ${err.message || ''}` : (err.message || String(err));
+}
+
+async function getServiceWithFallback(server) {
+  try {
+    return await server.getPrimaryService(SERVICE_LONG);
+  } catch (e1) {
+    return await server.getPrimaryService(SERVICE_SHORT);
+  }
+}
+
+async function getCharacteristicWithFallback(service) {
+  // 优先 FFF1（长 -> 短），再回退 FFF3（长 -> 短）
+  try {
+    return await service.getCharacteristic(CHAR_WRITE_LONG);
+  } catch (e1) {
+    try {
+      return await service.getCharacteristic(CHAR_WRITE_SHORT);
+    } catch (e2) {
+      try {
+        return await service.getCharacteristic(CHAR_ALT_LONG);
+      } catch (e3) {
+        return await service.getCharacteristic(CHAR_ALT_SHORT);
+      }
+    }
+  }
 }
 
 $connect.addEventListener('pointerup', async () => {
@@ -91,22 +136,16 @@ $connect.addEventListener('pointerup', async () => {
   try {
     log('正在搜索附近蓝牙设备...');
 
-    // 使用 acceptAllDevices，避免 Bluefy 下 namePrefix 过滤不到设备
     device = await navigator.bluetooth.requestDevice({
       acceptAllDevices: true,
-      optionalServices: [SERVICE]
+      optionalServices: [SERVICE_LONG]
     });
 
-    log('已选择设备，正在连接 GATT...');
-    const server = await device.gatt.connect();
-    const service = await server.getPrimaryService(SERVICE);
+    log('已选择：' + (device.name || '未命名设备') + '，正在连接 GATT...');
 
-    // 优先写 FFF1，失败则回退 FFF3
-    try {
-      characteristic = await service.getCharacteristic(CHAR_WRITE);
-    } catch (e1) {
-      characteristic = await service.getCharacteristic(CHAR_ALT);
-    }
+    const server = await device.gatt.connect();
+    const service = await getServiceWithFallback(server);
+    characteristic = await getCharacteristicWithFallback(service);
 
     connected = true;
     $connect.disabled = true;
@@ -122,6 +161,8 @@ $connect.addEventListener('pointerup', async () => {
     });
 
   } catch (err) {
+    connected = false;
+    characteristic = null;
     log('连接失败：' + formatError(err));
     console.error('Bluetooth connect error:', err);
   }
