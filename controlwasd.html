@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>麦轮小车遥控</title>
+<style>
+  body { font-family: -apple-system, sans-serif; background:#111; color:#eee;
+         text-align:center; padding:16px; margin:0; user-select:none; -webkit-user-select:none; }
+  #status { margin:10px 0; font-size:14px; color:#aaa; }
+  #connect { background:#2563eb; color:#fff; border:none; padding:12px 24px;
+             border-radius:8px; font-size:16px; margin-bottom:14px; }
+  #connect:disabled { background:#444; color:#888; }
+  .pad { display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; max-width:360px; margin:0 auto 14px; }
+  .pad button { padding:18px 0; font-size:18px; border:none; border-radius:10px;
+                background:#2a2a2a; color:#eee; touch-action:none; }
+  .pad button:active { background:#2563eb; }
+  .row { display:flex; gap:10px; max-width:360px; margin:0 auto 10px; }
+  .row button { flex:1; padding:16px 0; font-size:16px; border:none; border-radius:10px;
+                background:#333; color:#eee; touch-action:none; }
+  #brake { background:#b91c1c; font-weight:bold; }
+</style>
+</head>
+<body>
+<h2>麦轮小车遥控</h2>
+<div id="status">未连接</div>
+<button id="connect">连接蓝牙</button>
+
+<div class="pad">
+  <div></div>
+  <button data-cmd="w">▲ 前进</button>
+  <div></div>
+  <button data-cmd="a">◀ 左移</button>
+  <button data-cmd="x">■ 刹车</button>
+  <button data-cmd="d">右移 ▶</button>
+  <div></div>
+  <button data-cmd="s">▼ 后退</button>
+  <div></div>
+</div>
+
+<div class="row">
+  <button data-cmd="q">↺ 左转</button>
+  <button data-cmd="e">右转 ↻</button>
+</div>
+
+<button id="brake" style="width:100%;max-width:360px;padding:16px 0;font-size:16px;
+        border:none;border-radius:10px;color:#fff;">刹车 / 停止</button>
+
+<script>
+const SERVICE = 0xfff0;
+const CHAR_WRITE = 0xfff1;   // KT6368A 主透传写通道
+const CHAR_ALT   = 0xfff3;   // 备用写通道
+
+let device, characteristic, connected = false;
+
+const $status = document.getElementById('status');
+const $connect = document.getElementById('connect');
+
+function log(msg){ $status.textContent = msg; }
+
+$connect.addEventListener('pointerup', async () => {
+  try {
+    log('正在搜索 KT6368A...');
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: 'KT6368A' }],
+      optionalServices: [SERVICE]
+    });
+    log('正在连接 GATT...');
+    const server = await device.gatt.connect();
+    const service = await server.getPrimaryService(SERVICE);
+
+    // 优先用 FFF1；如果拿不到，回退 FFF3
+    try {
+      characteristic = await service.getCharacteristic(CHAR_WRITE);
+    } catch (e) {
+      characteristic = await service.getCharacteristic(CHAR_ALT);
+    }
+
+    connected = true;
+    $connect.disabled = true;
+    $connect.textContent = '已连接';
+    log('已连接：' + device.name);
+
+    device.addEventListener('gattserverdisconnected', () => {
+      connected = false;
+      $connect.disabled = false;
+      $connect.textContent = '重新连接';
+      log('连接已断开');
+    });
+
+  } catch (err) {
+    log('连接失败：' + err.message);
+    console.error(err);
+  }
+});
+
+async function sendCmd(cmd){
+  if (!connected || !characteristic) return;
+  try {
+    const data = new TextEncoder().encode(cmd);          // 单字节 ASCII
+    if (characteristic.properties.writeWithoutResponse) {
+      await characteristic.writeValueWithoutResponse(data);
+    } else {
+      await characteristic.writeValueWithResponse(data);
+    }
+  } catch (e) {
+    log('发送失败：' + e.message);
+    console.error(e);
+  }
+}
+
+// 方向按钮：按下发方向，松手自动发刹车 x
+document.querySelectorAll('.pad button, .row button').forEach(btn => {
+  const cmd = btn.dataset.cmd;
+  if (!cmd) return;
+
+  btn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    sendCmd(cmd);
+  });
+
+  btn.addEventListener('pointerup', (e) => {
+    e.preventDefault();
+    // 松手后自动刹车；如果当前按下的本身就是刹车键，就不重复发
+    if (cmd !== 'x') sendCmd('x');
+  });
+
+  // 手指滑出按钮也视为松手
+  btn.addEventListener('pointercancel', (e) => {
+    e.preventDefault();
+    if (cmd !== 'x') sendCmd('x');
+  });
+
+  btn.addEventListener('pointerleave', (e) => {
+    if (e.buttons === 0) return; // 没有按住时离开不发送
+    if (cmd !== 'x') sendCmd('x');
+  });
+});
+
+document.getElementById('brake').addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  sendCmd('x');
+});
+</script>
+</body>
+</html>
